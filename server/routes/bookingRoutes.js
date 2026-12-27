@@ -2,6 +2,9 @@ const express = require('express');
 const crypto = require('crypto');
 const Booking = require('../models/Booking');
 const Showtime = require('../models/Showtime');
+const Seat = require('../models/Seat');
+const Payment = require('../models/Payment');
+const Notification = require('../models/Notification');
 const { protect, adminOnly } = require('../middleware/auth');
 
 const router = express.Router();
@@ -22,10 +25,26 @@ const calculateTotalPrice = (seats, priceConfig) =>
 const generateBookingCode = () =>
   `IMV-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
 
+const generateTransactionId = () =>
+  `TXN-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+
+const emitSeatsUpdated = (req, showtimeId, bookedSeats, totalSeats) => {
+  const io = req.app.get('io');
+  if (io) {
+    io.to(`showtime:${showtimeId}`).emit('seatsUpdated', {
+      showtimeId: String(showtimeId),
+      bookedSeats,
+      totalSeats,
+      availableSeats: totalSeats - bookedSeats.length,
+      updatedAt: new Date().toISOString(),
+    });
+  }
+};
+
 // POST /api/bookings (Authenticated)
 router.post('/', protect, async (req, res, next) => {
   try {
-    const { showtimeId, seats } = req.body;
+    const { showtimeId, seats, paymentMethod = 'card' } = req.body;
     if (!showtimeId || !Array.isArray(seats) || seats.length === 0) {
       return res.status(400).json({ message: 'Showtime and at least one seat are required' });
     }
@@ -60,6 +79,8 @@ router.post('/', protect, async (req, res, next) => {
     }
 
     const totalPrice = calculateTotalPrice(cleanSeats, updatedShowtime.price);
+    const bookingCode = generateBookingCode();
+
     const booking = await Booking.create({
       user: req.user._id,
       showtime: updatedShowtime._id,
@@ -67,14 +88,60 @@ router.post('/', protect, async (req, res, next) => {
       theater: updatedShowtime.theater,
       seats: cleanSeats,
       totalPrice,
-      bookingCode: generateBookingCode(),
+      bookingCode,
       status: 'confirmed',
+      paymentStatus: 'completed',
     });
+
+    // Record Payment document
+    const payment = await Payment.create({
+      booking: booking._id,
+      user: req.user._id,
+      amount: totalPrice,
+      method: ['card', 'upi', 'netbanking', 'wallet'].includes(paymentMethod)
+        ? paymentMethod
+        : 'card',
+      status: 'completed',
+      transactionId: generateTransactionId(),
+    });
+    booking.payment = payment._id;
+    await booking.save();
+
+    // Sync Seat collection documents
+    const seatOps = cleanSeats.map((seatNumber) => {
+      const tier = getSeatTier(seatNumber);
+      return {
+        updateOne: {
+          filter: { showtime: updatedShowtime._id, seatNumber },
+          update: {
+            $set: {
+              tier,
+              price: Number(updatedShowtime.price?.[tier] ?? updatedShowtime.price?.regular ?? 12),
+              status: 'booked',
+            },
+          },
+          upsert: true,
+        },
+      };
+    });
+    await Seat.bulkWrite(seatOps);
+
+    // Create Notification for user
+    await Notification.create({
+      user: req.user._id,
+      title: 'Booking Confirmed',
+      message: `Your booking ${bookingCode} for seats ${cleanSeats.join(', ')} ($${totalPrice.toFixed(2)}) is confirmed.`,
+      type: 'booking',
+    });
+
+    // Broadcast real-time seat update via Socket.io
+    emitSeatsUpdated(req, updatedShowtime._id, updatedShowtime.bookedSeats, updatedShowtime.totalSeats);
 
     const populated = await Booking.findById(booking._id)
       .populate('movie', 'title posterUrl duration certificate language')
       .populate('theater', 'name location city')
-      .populate('showtime', 'date time screen price');
+      .populate('showtime', 'date time screen price')
+      .populate('payment', 'transactionId method status amount');
 
     res.status(201).json(populated);
   } catch (err) {
@@ -89,6 +156,7 @@ router.get('/my', protect, async (req, res, next) => {
       .populate('movie', 'title posterUrl duration certificate language')
       .populate('theater', 'name location city')
       .populate('showtime', 'date time screen')
+      .populate('payment', 'transactionId method status amount')
       .sort({ createdAt: -1 });
     res.json(bookings);
   } catch (err) {
@@ -96,15 +164,24 @@ router.get('/my', protect, async (req, res, next) => {
   }
 });
 
-// GET /api/bookings (Admin - all bookings)
+// GET /api/bookings (Admin - all bookings with optional pagination)
 router.get('/', protect, adminOnly, async (req, res, next) => {
   try {
-    const bookings = await Booking.find()
+    let query = Booking.find()
       .populate('user', 'name email')
       .populate('movie', 'title')
       .populate('theater', 'name location')
       .populate('showtime', 'date time screen')
+      .populate('payment', 'transactionId method status amount')
       .sort({ createdAt: -1 });
+
+    if (req.query.page || req.query.limit) {
+      const pageNum = Math.max(1, parseInt(req.query.page, 10) || 1);
+      const limitNum = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 20));
+      query = query.skip((pageNum - 1) * limitNum).limit(limitNum);
+    }
+
+    const bookings = await query;
     res.json(bookings);
   } catch (err) {
     next(err);
@@ -118,7 +195,8 @@ router.get('/:id', protect, async (req, res, next) => {
       .populate('user', 'name email')
       .populate('movie', 'title posterUrl duration certificate language')
       .populate('theater', 'name location city')
-      .populate('showtime', 'date time screen');
+      .populate('showtime', 'date time screen')
+      .populate('payment', 'transactionId method status amount');
 
     if (!booking) {
       return res.status(404).json({ message: 'Booking not found' });
@@ -149,17 +227,40 @@ router.put('/:id/cancel', protect, async (req, res, next) => {
     }
 
     booking.status = 'cancelled';
+    booking.paymentStatus = 'refunded';
     await booking.save();
 
-    // Release seats back to showtime
-    await Showtime.findByIdAndUpdate(booking.showtime, {
-      $pull: { bookedSeats: { $in: booking.seats } },
+    if (booking.payment) {
+      await Payment.findByIdAndUpdate(booking.payment, { $set: { status: 'refunded' } });
+    }
+
+    // Release seats back to showtime and Seat collection
+    const updatedShowtime = await Showtime.findByIdAndUpdate(
+      booking.showtime,
+      { $pull: { bookedSeats: { $in: booking.seats } } },
+      { new: true }
+    );
+    await Seat.updateMany(
+      { showtime: booking.showtime, seatNumber: { $in: booking.seats } },
+      { $set: { status: 'available' } }
+    );
+
+    await Notification.create({
+      user: booking.user,
+      title: 'Booking Cancelled & Refunded',
+      message: `Booking ${booking.bookingCode} was cancelled. Seats ${booking.seats.join(', ')} are released and $${Number(booking.totalPrice).toFixed(2)} is refunded.`,
+      type: 'cancellation',
     });
+
+    if (updatedShowtime) {
+      emitSeatsUpdated(req, updatedShowtime._id, updatedShowtime.bookedSeats, updatedShowtime.totalSeats);
+    }
 
     const populated = await Booking.findById(booking._id)
       .populate('movie', 'title posterUrl duration certificate language')
       .populate('theater', 'name location city')
-      .populate('showtime', 'date time screen');
+      .populate('showtime', 'date time screen')
+      .populate('payment', 'transactionId method status amount');
 
     res.json(populated);
   } catch (err) {

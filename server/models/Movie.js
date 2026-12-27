@@ -63,4 +63,8 @@ const movieSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+movieSchema.index({ title: 'text', description: 'text' });
+movieSchema.index({ genre: 1, language: 1, status: 1 });
+movieSchema.index({ releaseDate: -1 });
+
 module.exports = mongoose.model('Movie', movieSchema);

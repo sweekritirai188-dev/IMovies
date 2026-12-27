@@ -1,19 +1,30 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useDispatch, useSelector } from 'react-redux';
+import { io } from 'socket.io-client';
+import { toast } from 'react-toastify';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
+import {
+  clearBookingState,
+  setLastBooking,
+  setPaymentMethod,
+} from '../store/bookingSlice';
 import SeatSelector, { getSeatTier } from '../components/SeatSelector';
 import LoadingSpinner from '../components/LoadingSpinner';
 
 const SeatBookingPage = () => {
   const { id } = useParams();
   const navigate = useNavigate();
+  const dispatch = useDispatch();
   const { user } = useAuth();
+  const paymentMethod = useSelector((state) => state.booking.paymentMethod);
 
   const [showtime, setShowtime] = useState(null);
   const [bookedSeats, setBookedSeats] = useState([]);
   const [selectedSeats, setSelectedSeats] = useState([]);
   const [lastUpdated, setLastUpdated] = useState(null);
+  const [socketLive, setSocketLive] = useState(false);
   const [loading, setLoading] = useState(true);
   const [booking, setBooking] = useState(false);
   const [error, setError] = useState('');
@@ -41,18 +52,39 @@ const SeatBookingPage = () => {
       .finally(() => setLoading(false));
   }, [id]);
 
-  // Real-time seat availability polling every 5 seconds
+  // Real-time seat updates via Socket.io (with polling fallback)
   useEffect(() => {
-    const timer = setInterval(fetchSeats, 5000);
-    return () => clearInterval(timer);
-  }, [fetchSeats]);
+    const socket = io(import.meta.env.VITE_SOCKET_URL || '/', {
+      transports: ['websocket', 'polling'],
+    });
+
+    socket.on('connect', () => {
+      setSocketLive(true);
+      socket.emit('joinShowtime', id);
+    });
+    socket.on('disconnect', () => setSocketLive(false));
+    socket.on('seatsUpdated', (payload) => {
+      if (payload?.showtimeId === id) {
+        setBookedSeats(payload.bookedSeats || []);
+        setLastUpdated(payload.updatedAt || new Date().toISOString());
+        setSelectedSeats((prev) => prev.filter((s) => !(payload.bookedSeats || []).includes(s)));
+      }
+    });
+
+    const timer = setInterval(fetchSeats, 10000);
+    return () => {
+      clearInterval(timer);
+      socket.emit('leaveShowtime', id);
+      socket.disconnect();
+    };
+  }, [id, fetchSeats]);
 
   const toggleSeat = (seatId) => {
     setError('');
     setSelectedSeats((prev) => {
       if (prev.includes(seatId)) return prev.filter((s) => s !== seatId);
       if (prev.length >= 10) {
-        setError('You can select up to 10 seats per booking.');
+        toast.warning('You can select up to 10 seats per booking.');
         return prev;
       }
       return [...prev, seatId].sort();
@@ -80,13 +112,19 @@ const SeatBookingPage = () => {
     setBooking(true);
     setError('');
     try {
-      await api.post('/bookings', {
+      const { data } = await api.post('/bookings', {
         showtimeId: showtime._id,
         seats: selectedSeats,
+        paymentMethod,
       });
+      dispatch(setLastBooking(data));
+      dispatch(clearBookingState());
+      toast.success(`Booking confirmed! Code: ${data.bookingCode}`);
       navigate('/my-bookings', { state: { justBooked: true } });
     } catch (err) {
-      setError(err.response?.data?.message || 'Booking failed. Please try again.');
+      const msg = err.response?.data?.message || 'Booking failed. Please try again.';
+      setError(msg);
+      toast.error(msg);
       await fetchSeats();
     } finally {
       setBooking(false);
@@ -126,7 +164,8 @@ const SeatBookingPage = () => {
               </div>
               <div className="text-end">
                 <span className="badge bg-success-subtle text-success border border-success-subtle">
-                  <i className="bi bi-broadcast me-1"></i>Live &bull; {availableCount} seats open
+                  <i className="bi bi-broadcast me-1"></i>
+                  {socketLive ? 'Socket Live' : 'Live'} &bull; {availableCount} seats open
                 </span>
                 {lastUpdated && (
                   <div className="text-secondary" style={{ fontSize: '0.72rem' }}>
@@ -151,7 +190,7 @@ const SeatBookingPage = () => {
 
         <div className="col-lg-4">
           <div className="imv-panel p-4 position-sticky" style={{ top: '92px' }}>
-            <h2 className="h5 fw-bold mb-3">Booking Summary</h2>
+            <h2 className="h5 fw-bold mb-3">Booking & Payment Summary</h2>
 
             <div className="d-flex gap-3 mb-3 pb-3 border-bottom border-secondary-subtle">
               <img
@@ -187,6 +226,20 @@ const SeatBookingPage = () => {
               </div>
             </div>
 
+            <div className="mb-3">
+              <label className="form-label small text-secondary mb-1">Payment Method</label>
+              <select
+                className="form-select form-select-sm bg-dark border-secondary text-light"
+                value={paymentMethod}
+                onChange={(e) => dispatch(setPaymentMethod(e.target.value))}
+              >
+                <option value="card">Credit / Debit Card</option>
+                <option value="upi">UPI</option>
+                <option value="netbanking">Net Banking</option>
+                <option value="wallet">Digital Wallet</option>
+              </select>
+            </div>
+
             <div className="d-flex justify-content-between align-items-center pt-3 border-top border-secondary-subtle mb-4">
               <span className="fw-bold">Total</span>
               <span className="fs-4 fw-bold text-danger">${totalPrice.toFixed(2)}</span>
@@ -201,11 +254,11 @@ const SeatBookingPage = () => {
               {booking ? (
                 <>
                   <span className="spinner-border spinner-border-sm me-2"></span>
-                  Reserving Seats...
+                  Processing Payment...
                 </>
               ) : user ? (
                 <>
-                  <i className="bi bi-check2-circle me-2"></i>Confirm Booking
+                  <i className="bi bi-shield-check me-2"></i>Pay & Confirm Booking
                 </>
               ) : (
                 <>Sign In to Complete Booking</>

@@ -29,8 +29,8 @@ IMovies is a full-stack web application that enhances the cinema ticket booking 
 - **Operating System:** Windows 10/11, macOS, or Linux
 - **Node.js:** v16 or above (tested on v24.19.0)
 - **npm:** v8 or above (tested on v11.17.0)
-- **Frontend:** React.js (v18), Vite, Bootstrap 5, Bootstrap Icons, React Router v6, Axios
-- **Backend:** Express.js (v4), JSON Web Token (JWT), bcryptjs, CORS, dotenv
+- **Frontend:** React.js (v18), Vite, Bootstrap 5, Bootstrap Icons, React Router v6, Axios, Redux Toolkit, React Toastify, Socket.io Client
+- **Backend:** Express.js (v4), JSON Web Token (JWT), bcryptjs, CORS, dotenv, multer, socket.io, express-rate-limit, morgan
 - **Database:** MongoDB (Community Server or MongoDB Atlas) with Mongoose ODM
 - **Browser:** Google Chrome / Mozilla Firefox / Microsoft Edge (latest version)
 - **API Testing Tool:** Postman (optional, for testing REST endpoints)
@@ -56,7 +56,7 @@ flowchart LR
 ### Architecture Layers
 1. **Presentation Layer (`client/`):** Responsive React 18 SPA styled with Bootstrap 5 and custom cinema-dark CSS, using Vite for fast bundling and `/api` proxying.
 2. **API & Business Logic Layer (`server/`):** Express.js REST server handling authentication, catalog browsing, real-time seat availability, atomic reservations, and admin management.
-3. **Data Layer (MongoDB + Mongoose):** Five normalized collections (`users`, `movies`, `theaters`, `showtimes`, `bookings`) with schema validation and indexing.
+3. **Data Layer (MongoDB + Mongoose):** Eight normalized collections (`users`, `movies`, `theaters`, `showtimes`, `seats`, `bookings`, `payments`, `notifications`) with schema validation and performance indexes.
 
 ---
 
@@ -110,7 +110,10 @@ skill wallet/
 | **Movies** | `title`, `description`, `genre[]`, `language`, `duration`, `rating`, `certificate`, `releaseDate`, `posterUrl`, `backdropUrl`, `cast[]`, `director`, `status` (`now_showing`/`coming_soon`) | Movie catalog & metadata |
 | **Theaters** | `name`, `location`, `city`, `rows`, `seatsPerRow` | Theater venues & seating layout dimensions |
 | **Showtimes** | `movie` (ref), `theater` (ref), `screen`, `date`, `time`, `price` (`regular`/`premium`/`vip`), `bookedSeats[]`, `totalSeats` | Scheduled screenings & live seat state |
-| **Bookings** | `user` (ref), `showtime` (ref), `movie` (ref), `theater` (ref), `seats[]`, `totalPrice`, `bookingCode` (unique), `status` (`confirmed`/`cancelled`) | Ticket reservation records |
+| **Seats** | `showtime` (ref), `seatNumber`, `tier`, `price`, `status` (`available`/`booked`) | Per-showtime seat inventory & real-time status |
+| **Bookings** | `user` (ref), `showtime` (ref), `movie` (ref), `theater` (ref), `seats[]`, `totalPrice`, `bookingCode` (unique), `status` (`confirmed`/`cancelled`), `paymentStatus`, `payment` (ref) | Ticket reservation records |
+| **Payments** | `booking` (ref), `user` (ref), `amount`, `currency`, `method` (`card`/`upi`/`netbanking`/`wallet`), `status` (`pending`/`completed`/`failed`/`refunded`), `transactionId` (unique) | Payment transactions & refunds |
+| **Notifications** | `user` (ref), `title`, `message`, `type` (`booking`/`payment`/`cancellation`/`system`), `isRead` | In-app booking, payment & cancellation alerts |
 
 ---
 
@@ -156,7 +159,8 @@ skill wallet/
 | Auth | `POST` | `/api/auth/register` | Public | Register a new user |
 | Auth | `POST` | `/api/auth/login` | Public | Login and receive JWT |
 | Auth | `GET` | `/api/auth/me` | Auth | Get current logged-in user |
-| Movies | `GET` | `/api/movies` | Public | List/filter movies (`?search=&genre=&status=`) |
+| Movies | `GET` | `/api/movies` | Public | List/filter/paginate movies (`?search=&genre=&language=&city=&theater=&date=&status=&page=&limit=`) |
+| Movies | `POST` | `/api/movies/upload-poster` | Admin | Upload movie poster image (`multer`) |
 | Movies | `GET` | `/api/movies/:id` | Public | Get single movie details |
 | Movies | `POST` | `/api/movies` | Admin | Add a new movie |
 | Movies | `PUT` | `/api/movies/:id` | Admin | Update movie details |
@@ -172,7 +176,13 @@ skill wallet/
 | Bookings | `GET` | `/api/bookings/my` | Auth | Get logged-in user's bookings |
 | Bookings | `GET` | `/api/bookings` | Admin | View all bookings |
 | Bookings | `GET` | `/api/bookings/:id` | Owner/Admin | View single booking details |
-| Bookings | `PUT` | `/api/bookings/:id/cancel` | Owner/Admin | Cancel booking & release seats |
+| Bookings | `PUT` | `/api/bookings/:id/cancel` | Owner/Admin | Cancel booking, refund payment & release seats |
+| Payments | `POST` | `/api/payments/process` | Auth | Process payment (supports `simulateFailure` test flag) |
+| Payments | `GET` | `/api/payments/my` | Auth | Get logged-in user's payment history |
+| Payments | `GET` | `/api/payments` | Admin | View all payments (paginated) |
+| Notifications | `GET` | `/api/notifications` | Auth | Get logged-in user's notifications |
+| Notifications | `PUT` | `/api/notifications/:id/read` | Auth | Mark notification as read |
+| Notifications | `PUT` | `/api/notifications/read-all` | Auth | Mark all notifications as read |
 
 ---
 
@@ -206,7 +216,6 @@ npm run client
 
 ## 10. Verification Summary
 
-- **Server dependencies:** Installed (`133 packages`).
-- **Client dependencies:** Installed (`96 packages`).
-- **Backend syntax check:** `node --check` passed on all 15 JavaScript files in `server/`.
-- **Frontend production build:** `npm --prefix client run build` succeeded in **2.38s** (`dist/` generated with zero errors).
+- **Real-time & Middleware:** Socket.io (`seatsUpdated` room events), `express-rate-limit` (300 req / 15 min per IP), `morgan` request logging, `multer` poster uploads.
+- **MongoDB Indexes:** Text & compound indexes on `Movie`, compound index on `Showtime` (`movie`, `date`), unique index on `Seat` (`showtime`, `seatNumber`), history indexes on `Booking`, `Payment`, and `Notification`.
+- **Frontend State & Alerts:** Redux Toolkit store (`bookingSlice`), `react-toastify` notifications, Upcoming & Past booking sections, language filter, and movie pagination.

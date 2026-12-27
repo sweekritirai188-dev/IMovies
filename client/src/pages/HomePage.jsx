@@ -4,12 +4,16 @@ import api from '../services/api';
 import MovieCard from '../components/MovieCard';
 import LoadingSpinner from '../components/LoadingSpinner';
 
+const PAGE_SIZE = 8;
+
 const HomePage = () => {
   const [movies, setMovies] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
   const [genre, setGenre] = useState('All');
+  const [language, setLanguage] = useState('All');
+  const [page, setPage] = useState(1);
 
   useEffect(() => {
     api
@@ -25,14 +29,23 @@ const HomePage = () => {
     return Array.from(set);
   }, [movies]);
 
+  const languages = useMemo(() => {
+    const set = new Set(['All']);
+    movies.forEach((m) => {
+      if (m.language) set.add(m.language);
+    });
+    return Array.from(set);
+  }, [movies]);
+
   const filtered = useMemo(
     () =>
       movies.filter((m) => {
         const matchesSearch = m.title.toLowerCase().includes(search.trim().toLowerCase());
         const matchesGenre = genre === 'All' || m.genre?.includes(genre);
-        return matchesSearch && matchesGenre;
+        const matchesLanguage = language === 'All' || m.language === language;
+        return matchesSearch && matchesGenre && matchesLanguage;
       }),
-    [movies, search, genre]
+    [movies, search, genre, language]
   );
 
   const featured = useMemo(
@@ -40,6 +53,9 @@ const HomePage = () => {
     [movies]
   );
   const nowShowing = filtered.filter((m) => m.status === 'now_showing');
+  const totalPages = Math.max(1, Math.ceil(nowShowing.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pagedNowShowing = nowShowing.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
   const comingSoon = filtered.filter((m) => m.status === 'coming_soon');
 
   if (loading) return <LoadingSpinner text="Loading movies..." />;
@@ -82,19 +98,43 @@ const HomePage = () => {
         </section>
       )}
 
-      {/* Search & Genre Filters */}
-      <div className="imv-panel p-3 mb-4 d-flex flex-column flex-md-row gap-3 align-items-md-center justify-content-between">
-        <div className="input-group" style={{ maxWidth: '380px' }}>
-          <span className="input-group-text bg-dark border-secondary text-secondary">
-            <i className="bi bi-search"></i>
-          </span>
-          <input
-            type="text"
-            className="form-control bg-dark border-secondary text-light"
-            placeholder="Search movies by title..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
+      {/* Search, Genre & Language Filters */}
+      <div className="imv-panel p-3 mb-4 d-flex flex-column gap-3">
+        <div className="d-flex flex-column flex-md-row gap-3 align-items-md-center justify-content-between">
+          <div className="input-group" style={{ maxWidth: '380px' }}>
+            <span className="input-group-text bg-dark border-secondary text-secondary">
+              <i className="bi bi-search"></i>
+            </span>
+            <input
+              type="text"
+              className="form-control bg-dark border-secondary text-light"
+              placeholder="Search movies by title..."
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
+            />
+          </div>
+
+          <div className="d-flex align-items-center gap-2">
+            <label className="small text-secondary text-nowrap">Language:</label>
+            <select
+              className="form-select form-select-sm bg-dark border-secondary text-light"
+              style={{ minWidth: '140px' }}
+              value={language}
+              onChange={(e) => {
+                setLanguage(e.target.value);
+                setPage(1);
+              }}
+            >
+              {languages.map((lang) => (
+                <option key={lang} value={lang}>
+                  {lang}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
 
         <div className="d-flex flex-wrap gap-2">
@@ -102,7 +142,10 @@ const HomePage = () => {
             <button
               key={g}
               type="button"
-              onClick={() => setGenre(g)}
+              onClick={() => {
+                setGenre(g);
+                setPage(1);
+              }}
               className={`btn btn-sm rounded-pill px-3 ${
                 genre === g ? 'btn-imv' : 'btn-outline-secondary text-light'
               }`}
@@ -121,18 +164,44 @@ const HomePage = () => {
           </h2>
           <span className="text-secondary small">{nowShowing.length} title(s)</span>
         </div>
-        {nowShowing.length === 0 ? (
+        {pagedNowShowing.length === 0 ? (
           <div className="imv-panel p-4 text-center text-secondary">
             No currently showing movies match your filter.
           </div>
         ) : (
-          <div className="row g-4 row-cols-1 row-cols-sm-2 row-cols-md-3 row-cols-lg-4">
-            {nowShowing.map((movie) => (
-              <div className="col" key={movie._id}>
-                <MovieCard movie={movie} />
+          <>
+            <div className="row g-4 row-cols-1 row-cols-sm-2 row-cols-md-3 row-cols-lg-4">
+              {pagedNowShowing.map((movie) => (
+                <div className="col" key={movie._id}>
+                  <MovieCard movie={movie} />
+                </div>
+              ))}
+            </div>
+
+            {totalPages > 1 && (
+              <div className="d-flex justify-content-center align-items-center gap-2 mt-4">
+                <button
+                  type="button"
+                  className="btn btn-outline-secondary btn-sm"
+                  disabled={safePage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                >
+                  Previous
+                </button>
+                <span className="small text-secondary">
+                  Page {safePage} of {totalPages}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-outline-secondary btn-sm"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                >
+                  Next
+                </button>
               </div>
-            ))}
-          </div>
+            )}
+          </>
         )}
       </section>
 
