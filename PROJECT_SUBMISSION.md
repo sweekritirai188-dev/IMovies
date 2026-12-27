@@ -23,7 +23,7 @@ IMovies is a full-stack web application that enhances the cinema ticket booking 
 
 ---
 
-## 3. System Requirements (Corrected for IMovies)
+## 3. System Requirements
 
 ### Software Requirements
 - **Operating System:** Windows 10/11, macOS, or Linux
